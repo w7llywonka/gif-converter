@@ -35,7 +35,12 @@ public final class MainActivity extends Activity {
     private volatile boolean pause;
     private String transferStage="", draft="", status="", observed="", result="", failure="";
     private long transferBytes;
-    private int tab, cap;
+    private int tab, cap, profile;
+    private static final String[] PROFILES={"Full","Less RAM","Fast"};
+    private String measurements="", latestRate="";
+    // Only fixed Device tests go into this session-local comparison.
+    private final float[][] testedRates=new float[2][PROFILES.length];
+    private final ByteArrayOutputStream sample=new ByteArrayOutputStream();
     private boolean npu, running, testing, alive, npuPassed, decodePassed;
     private Runner runner;
     private final ArrayList<String> turns=new ArrayList<>();
@@ -56,6 +61,8 @@ public final class MainActivity extends Activity {
         runner=new Runner(this,this::onEvent);
         npu=prefs.getBoolean("npu",true);
         cap=prefs.getInt("limit",256);
+        profile=prefs.getInt("profile",0);
+        if(profile<0 || profile>=PROFILES.length)profile=0;
         String id=prefs.getString("selected","");
         for (Model m : ModelStore.ALL) if (store.ready(m) && (selected==null || id.equals(m.id))) selected=m;
         tab=selected==null?MODELS:CHAT;
@@ -260,7 +267,7 @@ public final class MainActivity extends Activity {
             click(line,()->act(m));add(card,line,0);
             if (m.large) {
                 LinearLayout note=row();put(note,txt("Experimental",12,PEACH,true),WRAP,WRAP,0);
-                gap(note,7);grow(note,txt("May exceed available RAM",12,SUB,false));
+                gap(note,7);grow(note,txt("Streams weights from storage",12,SUB,false));
                 add(card,note,11);
             }
             if(m==downloading) progress(card);
@@ -317,7 +324,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             if (selected!=m){
-                runner.release();selected=m;
+                selected=m;
                 prefs.edit().putString("selected",m.id).apply();
                 clearChat();resetResult();
             }
@@ -325,7 +332,7 @@ public final class MainActivity extends Activity {
         }
         if(downloading!=null){say("Pause the current download first.");return;}
         boolean resume=store.stored(m)>0;
-        String msg=m.large?"This is the Q2_K version of the article’s model. The three files total 27.86 GB. Foldlight uses storage for the lookup table and CPU memory mapping for expert weights.\n\nIt may be extremely slow or fail to load on a 12 GB phone. Try Qwen3 first.\n\n":"";
+        String msg=m.large?"This is the Q2_K version of the article’s model. The three files total 27.86 GB. Foldlight reads the lookup table and selected expert weights from storage as needed.\n\nGeneration can be slow on a 12 GB phone. You can choose Less RAM in Device.\n\n":"";
         msg+="Download "+size(m.bytes-store.stored(m))+" from Hugging Face over your current connection. Wi-Fi is recommended. Keep the app open or resume later.";
         new AlertDialog.Builder(this).setTitle(m.name).setMessage(msg).setNegativeButton("Cancel",null)
             .setPositiveButton(resume?"Resume":"Download",(d,w)->download(m)).show();
@@ -363,9 +370,9 @@ public final class MainActivity extends Activity {
     private void erase(Model m){
         if(downloading!=null || running){say("Pause the download or stop generation first.");return;}
         new AlertDialog.Builder(this).setTitle("Remove "+m.name+"?")
-            .setMessage("This frees "+size(store.stored(m))+" on this phone."+(m==selected?" The current chat will close.":""))
+            .setMessage("This frees "+size(store.stored(m)+store.fastBytes(m))+" on this phone."+(m==selected?" The current chat will close.":""))
             .setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,w)->{
-                if(m==selected){runner.release();selected=null;clearChat();resetResult();}
+                if(m==selected){selected=null;clearChat();resetResult();}
                 try { store.delete(m); }catch(IOException e){say(e.getMessage());}
                 if(selected==null) for(Model other:ModelStore.ALL) if(store.ready(other)){selected=other;break;}
                 prefs.edit().putString("selected",selected==null?"":selected.id).apply();
@@ -378,11 +385,16 @@ public final class MainActivity extends Activity {
         });
     }
     private void clearChat(){
+        runner.release();
         turns.clear();footers.clear();draft="";
         if(composer!=null) composer.setText("");
         generated.reset();failure="";
     }
-    private void resetResult(){npuPassed=false;decodePassed=false;observed="";result="";failure="";status="";}
+    private void resetResult(){
+        sample.reset();measurements="";latestRate="";npuPassed=false;decodePassed=false;
+        observed="";result="";status="";
+        if (turns.size()%2==0 || running)failure="";
+    }
     private void chat(){
         if(selected==null){
             gap(page,32);
@@ -492,10 +504,14 @@ public final class MainActivity extends Activity {
         running=true;testing=test;resetResult();status="Starting engine…";
         if(!test) generated.reset();
         ArrayList<String> history=new ArrayList<>();
-        if(test)history.add("Count from one to ten in English.");
+        if(test)history.add(selected.large
+            ? "Explain how a rainbow forms after rain. Use at least one hundred words and no headings."
+            : "Count from one to ten in English.");
         else history.addAll(turns.subList(Math.max(0,turns.size()-17),turns.size()));
         render();wake();
-        runner.start(store.first(selected).getAbsolutePath(),npu,selected.large,history,test?24:cap);
+        runner.start(store.first(selected).getAbsolutePath(),npu,selected.large,history,
+            test?(selected.large?64:24):(selected.large?prefs.getInt("limitLarge",Math.min(cap,256)):cap),
+            selected.large?profile:0);
     }
     private void stop(){
         runner.release();
@@ -505,7 +521,8 @@ public final class MainActivity extends Activity {
         if(!alive || !running)return;
         String value=new String(bytes,UTF_8);
         if(code==PIECE){
-            if(!testing){
+            if(testing)sample.write(bytes,0,bytes.length);
+            else {
                 generated.write(bytes,0,bytes.length);
                 if(tab==CHAT && replyText!=null) {
                     boolean near=scroll.getScrollY()+scroll.getHeight()+dp(95)>=page.getHeight();
@@ -515,7 +532,10 @@ public final class MainActivity extends Activity {
             }
             return;
         }
-        if(code==STATUS)status=value;
+        if(code==STATUS){
+            status=value;
+            if(value.contains("tok/s"))latestRate=value;
+        }
         if(code==VERIFIED){
             decodePassed=value.equals("HTP0_DECODE");
             npuPassed=decodePassed || value.equals("HTP0");
@@ -527,9 +547,24 @@ public final class MainActivity extends Activity {
             if(code==DONE){
                 String[] f=value.split(" ");
                 String speed=f[1].equals("0.00")?"":f[1]+" tok/s  ·  ";
+                if(testing && selected!=null && selected.large && (!npu || decodePassed)
+                       && Integer.parseInt(f[0])>=16)
+                    testedRates[npu?1:0][profile]=Float.parseFloat(f[1]);
                 String note=f[4].equals("1")?"  ·  Limit reached":"";
                 if(!f[3].equals("0") || (!testing && turns.size()>17))note+="\nUsing recent messages only";
-                result=observed+"  ·  "+speed+f[0]+" tokens"+note;
+                result=observed+"  ·  "+speed+f[0]+(f[0].equals("1")?" token":" tokens")+note;
+                if(f.length>=13) {
+                    measurements="Peak engine RAM  ·  "+f[5]+" MiB";
+                    if(!f[6].equals("0"))measurements+="\nReused "+f[6]+" prompt tokens";
+                    if(selected!=null && selected.large) {
+                        result+="\n"+PROFILES[profile]+"  ·  "+f[5]+" MiB peak";
+                        long requests=Long.parseLong(f[8]),reads=Long.parseLong(f[9]);
+                        measurements+="\nExpert cache limit  ·  "+f[7]+" MiB";
+                        if(requests>0) measurements+="\nExpert cache hits  ·  "+Math.round(100.0*(requests-reads)/requests)+"%";
+                        measurements+="\nExpert reads  ·  "+f[10]+" MiB"+(f[11].equals("1")?" direct":" buffered");
+                        if(f[12].equals("1"))measurements+="\nCache released under memory pressure";
+                    }
+                }
                 status="First token in "+f[2]+" s after loading";
                 if (!testing) {
                     turns.add(decoded());footers.add(result);
@@ -538,7 +573,8 @@ public final class MainActivity extends Activity {
                     generated.reset();
                 }
             } else {
-                result="";status="";failure=value;
+                result=latestRate;status="";failure=value;
+                if(!testing && !latestRate.isEmpty())failure+="\n"+latestRate;
             }
             boolean wasTest=testing;testing=false;
             if(tab==DEVICE || tab==CHAT)render();
@@ -551,6 +587,76 @@ public final class MainActivity extends Activity {
     private void switchEngine(boolean htp) {
         if (running){say("Stop generation to change engine.");return;}
         if(npu!=htp){runner.release();resetResult();npu=htp;prefs.edit().putBoolean("npu",npu).apply();render();}
+    }
+    private void profile(int which) {
+        if(which==2 && profile!=2 && !running && !store.fastReady(selected)){
+            new AlertDialog.Builder(this).setTitle("Use Fast mode?")
+                .setMessage("The first run creates a 1.27 GB local cache. Keep 2.3 GB free. Fast mode uses lower precision and 4 of the usual 8 experts per layer, which can make answers less reliable. Your downloads stay unchanged.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Use Fast",(d,w)->applyProfile(which)).show();
+            return;
+        }
+        applyProfile(which);
+    }
+    private void applyProfile(int which) {
+        if (running) {say("Stop generation to change mode.");return;}
+        if (profile==which) return;
+        int y=scroll.getScrollY();
+        runner.release();resetResult();profile=which;
+        prefs.edit().putInt("profile",profile).apply();
+        render();scroll.post(()->scroll.scrollTo(0,y));
+    }
+    private void performance() {
+        LinearLayout card=panel();
+        add(card,txt("Qwen4 memory and speed",17,WHITE,true),0);
+        LinearLayout options=row();
+        for (int i=0;i<PROFILES.length;i++) {
+            final int which=i;
+            if(i>0)gap(options,5);
+            grow(options,option(PROFILES[i],profile==i,()->profile(which)));
+        }
+        add(card,options,13);
+        String hint=profile==0?"Uses all 8 selected experts. The cache adapts to available RAM.":
+            profile==1?"Uses all 8 experts in smaller batches. Rereads their weights for each token, so replies can take longer.":
+            "Experimental. Uses 4 experts and lower precision. Answers may be less accurate.";
+        add(card,txt(hint,14,profile==2?PEACH:SUB,false),12);
+        long bytes=store.fastBytes(selected);
+        if(bytes>0 && !running) {
+            TextView clear=txt("Clear Fast cache  ·  "+size(bytes),13,VIOLET,true);
+            pad(clear,0,11);
+            click(clear,()->{
+                if(running){say("Stop generation first.");return;}
+                runner.release();
+                try {
+                    store.clearFast(selected);
+                    if(profile==2)applyProfile(0);else render();
+                    say("Fast cache removed. The original model is still saved.");
+                } catch(IOException ex) {say(ex.getMessage());}
+            });
+            add(card,clear,4);
+        }
+    }
+    private void comparisons(){
+        float[] rates=testedRates[npu?1:0];
+        float scale=20f;
+        int n=0;
+        for(float r:rates)if(r>0){n++;scale=Math.max(scale,r);}
+        if(n==0)return;
+        LinearLayout card=panel();
+        add(card,txt(npu?"Hexagon test speeds":"CPU test speeds",17,WHITE,true),0);
+        add(card,txt("This session  ·  20 tok/s goal",13,SUB,false),5);
+        for(int i=0;i<rates.length;i++){
+            if(rates[i]<=0)continue;
+            detail(card,PROFILES[i],String.format(Locale.US,"%.2f tok/s",rates[i]));
+            LinearLayout track=row();
+            track.setWeightSum(scale);track.setBackground(box(0xff323647,4,0));
+            View bar=new View(this);bar.setBackground(box(i==profile?MINT:VIOLET,4,0));
+            track.addView(bar,new LinearLayout.LayoutParams(0,FILL,rates[i]));
+            track.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            add(card,track,6);
+        }
+        if(n<PROFILES.length)
+            add(card,txt("Select another mode and run the same test to compare.",13,SUB,false),13);
     }
     private LinearLayout panel(){
         LinearLayout card=col();card.setBackground(box(PANEL,19,LINE));pad(card,16,16);
@@ -565,6 +671,12 @@ public final class MainActivity extends Activity {
         LinearLayout r=row();
         put(r,txt(field,14,SUB,false),WRAP,WRAP,0);gap(r,12);
         TextView v=txt(value,14,WHITE,true);v.setGravity(Gravity.END);grow(r,v);add(card,r,13);
+    }
+    private void chooseLimit(boolean large, int value) {
+        int old=scroll.getScrollY();
+        if(large) prefs.edit().putInt("limitLarge",value).apply();
+        else {cap=value;prefs.edit().putInt("limit",cap).apply();}
+        render();scroll.post(()->scroll.scrollTo(0,old));
     }
     private void device(){
         heading("Device",null);
@@ -585,24 +697,42 @@ public final class MainActivity extends Activity {
         if(selected==null)add(engine,button("Choose a model",Art.MODELS,true,()->show(MODELS)),14);
         else if(running) add(engine,button("Stop",Art.STOP,true,this::stop),14);
         else add(engine,button(npu?"Test NPU":"Test CPU",Art.CPU,true,()->start(true)),14);
+        if(selected!=null && selected.large){performance();comparisons();}
+        if(!measurements.isEmpty()){
+            LinearLayout stats=panel();
+            add(stats,txt("Last run",17,WHITE,true),0);
+            TextView summary=txt(measurements,14,SUB,false);
+            summary.setLineSpacing(dp(6),1);
+            summary.setTextIsSelectable(true);
+            add(stats,summary,10);
+            add(stats,txt("Speed excludes the first token. Peak RAM covers the engine process since it started.",12,DIM,false),11);
+            if(sample.size()>0 && selected!=null && selected.large){
+                add(stats,txt("Test answer",14,WHITE,true),15);
+                TextView reply=txt("",14,SUB,false);
+                reply.setText(ReplyFormat.style(new String(sample.toByteArray(),UTF_8).replaceAll("\\uFFFD$","").trim()));
+                reply.setTextIsSelectable(true);add(stats,reply,6);
+            }
+        }
         LinearLayout phone=panel();add(phone,txt("Hardware",17,WHITE,true),0);
         ActivityManager.MemoryInfo mem=new ActivityManager.MemoryInfo();
         getSystemService(ActivityManager.class).getMemoryInfo(mem);
         String chip=Build.SOC_MODEL;
         detail(phone,"Phone",Build.MODEL.startsWith("SM-F741")?"Galaxy Z Flip6":Build.MODEL);
         detail(phone,"Chip",chip==null||chip.isEmpty()?"Unknown":chip);
-        detail(phone,"Available RAM",size(mem.availMem));
+        detail(phone,"Available RAM",mem.availMem>0?size(mem.availMem):"Unavailable");
         detail(phone,"Free storage",size(getFilesDir().getUsableSpace()));
         LinearLayout setting=panel();add(setting,txt("Reply limit",17,WHITE,true),0);
         LinearLayout options=row();
-        for(int n:new int[]{128,256,512}){
-            if(n>128) gap(options,6);
-            grow(options,option(Integer.toString(n),cap==n,()->{int old=scroll.getScrollY();cap=n;prefs.edit().putInt("limit",cap).apply();render();scroll.post(()->scroll.scrollTo(0,old));}));
+        boolean large=selected!=null && selected.large;
+        int limit=large?prefs.getInt("limitLarge",Math.min(256,cap)):cap;
+        for(int n:large?new int[]{64,128,256}:new int[]{128,256,512}){
+            if(options.getChildCount()>0) gap(options,6);
+            grow(options,option(Integer.toString(n),limit==n,()->chooseLimit(large,n)));
         }
         add(setting,options,13);
-        add(setting,txt("Maximum tokens per answer. Qwen4 is capped at 256.",13,SUB,false),11);
+        add(setting,txt(large?"Maximum tokens per Qwen4 answer. The speed test uses up to 64.":"Maximum tokens per Qwen3 answer.",13,SUB,false),11);
         add(page,txt("Network access is used for model downloads. Chats stay in memory and are cleared when you close the session.",13,SUB,false),20);
-        TextView version=txt("Foldlight 1.0   ·   llama.cpp b13267   ·   Licenses",12,VIOLET,true);
+        TextView version=txt("Foldlight 1.1   ·   llama.cpp b13267   ·   Licenses",12,VIOLET,true);
         pad(version,0,13);click(version,this::licenses);add(page,version,5);
     }
     private void licenses(){

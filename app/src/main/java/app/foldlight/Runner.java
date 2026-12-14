@@ -1,6 +1,8 @@
 package app.foldlight;
 
 import android.content.*;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.os.*;
 import java.util.ArrayList;
 import static app.foldlight.InferenceService.*;
@@ -10,7 +12,8 @@ final class Runner {
     interface Output { void onEvent(int code, byte[] data); }
     private final Context app;
     private final Output output;
-    private int seq = 0;
+    private int seq = 0, pid;
+    private long startedAt;
     private boolean active;
     private Messenger engine;
     private ServiceConnection link;
@@ -18,7 +21,10 @@ final class Runner {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable idle = this::release;
     private final Messenger receiver = new Messenger(new Handler(Looper.getMainLooper(), msg -> {
-        if (msg.arg1 == seq && active) consume(msg.what, msg.getData().getByteArray("data"));
+        if (msg.arg1 == seq && active) {
+            pid = msg.arg2;
+            consume(msg.what, msg.getData().getByteArray("data"));
+        }
         return true;
     }));
     Runner(Context app, Output output) {
@@ -32,11 +38,43 @@ final class Runner {
         }
         output.onEvent(code, data);
     }
+    private String lastExit(int enginePid, long since) {
+        try {
+            ActivityManager manager = app.getSystemService(ActivityManager.class);
+            for (ApplicationExitInfo info : manager.getHistoricalProcessExitReasons(null, enginePid, 5)) {
+                if (info.getTimestamp() < since || !(app.getPackageName()+":engine").equals(info.getProcessName())) continue;
+                switch (info.getReason()) {
+                    case ApplicationExitInfo.REASON_LOW_MEMORY:
+                        return "Android stopped the engine because memory was low. Close other apps and retry.";
+                    case ApplicationExitInfo.REASON_CRASH_NATIVE:
+                        return "The native engine crashed. Try switching engines in Device.";
+                    case ApplicationExitInfo.REASON_ANR:
+                        return "Android stopped an unresponsive engine. Try CPU in Device.";
+                    case ApplicationExitInfo.REASON_SIGNALED:
+                        return "Android reported signal " + info.getStatus() + " for the engine. The cause is unconfirmed.";
+                    default:
+                        return "The engine exited. Android reported reason " + info.getReason() + ". Try switching engines in Device.";
+                }
+            }
+        } catch (RuntimeException ignored) { /* Some firmware omits exit history. */ }
+        return "The engine stopped without a confirmed cause. Try switching engines in Device.";
+    }
     private void failed() {
         boolean wasActive = active;
+        int oldPid = pid;
+        long since = startedAt;
         release();
-        if (wasActive) output.onEvent(ERROR, ("Engine stopped. The driver may have refused the request " +
-            "or Android may have run out of memory. Try a smaller model or CPU.").getBytes(UTF_8));
+        if (!wasActive) return;
+        int ticket = seq;
+        // Give ActivityManager time to register the exit. Never reuse a record
+        // from a previous request or let a late result overwrite a retry.
+        new Thread(() -> {
+            SystemClock.sleep(250);
+            String message = lastExit(oldPid, since);
+            main.post(() -> {
+                if (ticket == seq) output.onEvent(ERROR, message.getBytes(UTF_8));
+            });
+        }, "Engine exit reason").start();
     }
     void release() {
         main.removeCallbacks(idle);
@@ -57,10 +95,12 @@ final class Runner {
         try { engine.send(pending); pending = null; }
         catch (RemoteException e) { failed(); }
     }
-    void start(String path, boolean htp, boolean large, ArrayList<String> turns, int cap) {
+    void start(String path, boolean htp, boolean large, ArrayList<String> turns, int cap, int profile) {
         if (active) return;
         main.removeCallbacks(idle);
         active = true;
+        startedAt = System.currentTimeMillis();
+        pid = 0;
         pending = Message.obtain(null, ASK, ++seq, 0);
         pending.replyTo = receiver;
         Bundle d = pending.getData();
@@ -68,6 +108,7 @@ final class Runner {
         d.putBoolean("htp", htp);
         d.putBoolean("large", large);
         d.putInt("cap", cap);
+        d.putInt("profile", profile);
         d.putStringArrayList("history", turns);
         if (engine != null) { dispatch(); return; }
         link = new ServiceConnection() {

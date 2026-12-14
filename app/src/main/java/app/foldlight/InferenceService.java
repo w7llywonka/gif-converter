@@ -1,6 +1,7 @@
 package app.foldlight;
 
 import android.app.Service;
+import android.app.ActivityManager;
 import android.content.Intent;
 import android.os.*;
 import android.system.Os;
@@ -17,7 +18,20 @@ public final class InferenceService extends Service {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Messenger reply;
     private int request;
-    private native void generate(byte[] path, boolean htp, boolean large, byte[][] history, int cap);
+    private native void generate(byte[] path, boolean htp, boolean large, byte[][] history, int cap, int profile);
+
+    // Called on the inference worker at safe decode boundaries, at most a few
+    // times per second. The service can discard cached weights before aborting.
+    private int headroomMiB() {
+        if (getSystemService(PowerManager.class).getCurrentThermalStatus() >= PowerManager.THERMAL_STATUS_SEVERE)
+            return -2;
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        getSystemService(ActivityManager.class).getMemoryInfo(info);
+        if (info.lowMemory) return 0;
+        if (info.totalMem == 0 && info.availMem == 0) return 3600;
+        return (int)Math.max(0L, (info.availMem - info.threshold) >> 20);
+    }
+
     private final Messenger port = new Messenger(new Handler(Looper.getMainLooper(), msg -> {
         if (msg.what == STOP) exitEngine();
         if (msg.what == ASK) {
@@ -43,7 +57,7 @@ public final class InferenceService extends Service {
                     byte[][] history = new byte[lines.size()][];
                     for (int i=0; i<history.length; i++) history[i] = lines.get(i).getBytes(UTF_8);
                     generate(data.getString("path").getBytes(UTF_8), data.getBoolean("htp"),
-                        data.getBoolean("large"), history, data.getInt("cap"));
+                        data.getBoolean("large"), history, data.getInt("cap"), data.getInt("profile", 0));
                 } catch (LinkageError | Exception e) {
                     String reason = e.getMessage();
                     event(ERROR, ("Engine error. " + (reason == null ? e.getClass().getSimpleName() : reason)).getBytes(UTF_8));
@@ -55,7 +69,7 @@ public final class InferenceService extends Service {
 
     // Byte chunks can end halfway through a UTF-8 code point.
     private void event(int kind, byte[] bytes) {
-        Message m = Message.obtain(null, kind, request, 0);
+        Message m = Message.obtain(null, kind, request, android.os.Process.myPid());
         m.getData().putByteArray("data", bytes);
         try { reply.send(m); } catch (RemoteException e) { exitEngine(); }
     }

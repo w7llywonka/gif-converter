@@ -55,6 +55,15 @@ public final class ModelStoreTest {
         store.download(m, CONTINUE);
         check(store.ready(m) && store.stored(m) == m.bytes);
         check(store.first(m).length() == m.parts[0].bytes);
+        if(m.large) {
+            File folder = store.first(m).getParentFile();
+            Files.write(new File(folder,"dense-v1.bin").toPath(), new byte[72]);
+            Files.write(new File(folder,"dense-v1.bin.part").toPath(), new byte[19]);
+            check(store.fastBytes(m)==91 && !store.fastReady(m));
+            store.clearFast(m);
+            check(store.fastBytes(m)==0 && store.ready(m));
+            Files.write(new File(folder,"dense-v1.bin.part").toPath(), new byte[19]);
+        }
         store.download(m, CONTINUE);
         store.delete(m);
         check(store.stored(m) == 0 && !store.ready(m));

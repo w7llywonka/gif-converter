@@ -23,10 +23,7 @@ if [ ! -e "$MODEL" ]; then
     curl --retry 3 -fsSL https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/dcb19155b962dbb6389f4691a982043a8e651022/Qwen_Qwen3-1.7B-Q4_0.gguf -o "$MODEL"
 fi
 echo "c470091d31c4ada174ee5c2547daa020e930593cbca5ca8ca385ce8ff59a2fdf  $MODEL" | sha256sum -c -
-g++ -std=c++17 -O2 -Wall -Wno-deprecated-declarations -DFOLDLIGHT_HOST_JNI -shared -fPIC \
-   -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I"$LLAMA/include" \
-   "$ROOT/app/src/main/cpp/engine.cpp" -L"$FOLDLIGHT_LLAMA_LIBS" -Wl,-rpath,"$FOLDLIGHT_LLAMA_LIBS" \
-   -lllama -lggml -lggml-base -o libfoldlight.so
+"$ROOT/tests/engine.sh" jni
 javac -proc:none -encoding UTF-8 -cp "jars/*:$ANDROID_JAR" -d classes $(find "$ROOT/app/src/main/java" -name '*.java') "$ROOT/tests/Integration.java"
 java -Djava.library.path="$PWD" -Djava.io.tmpdir="$TMPDIR" -Duser.home="$HOME" -Djava.awt.headless=true \
    -Dfile.encoding=UTF-8 -Drobolectric.offline=true -Drobolectric.dependency.dir="$PWD/sdk" \

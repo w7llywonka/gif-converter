@@ -103,7 +103,23 @@ public final class ModelStore {
         if (file.exists() && !file.delete()) throw new IOException("Could not delete " + file.getName());
     }
 
+    private File dense(Model model, boolean partial) {
+        return new File(dir(model), partial ? "dense-v1.bin.part" : "dense-v1.bin");
+    }
+    public long fastBytes(Model model) {
+        return model.large ? dense(model, false).length() + dense(model, true).length() : 0L;
+    }
+    public boolean fastReady(Model model) {
+        return model.large && dense(model, false).length() == 1268858880L;
+    }
+    public void clearFast(Model model) throws IOException {
+        if (!model.large) return;
+        remove(dense(model, true));
+        remove(dense(model, false));
+    }
+
     public void delete(Model model) throws IOException {
+        clearFast(model);
         for (Part p : model.parts) {
             remove(path(model, p, true));
             remove(path(model, p, false));
