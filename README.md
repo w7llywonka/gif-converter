@@ -2,7 +2,7 @@
 
 Foldlight is a native, text-only Android chat app for the Snapdragon 8 Gen 3 in the Galaxy Z Flip6. It ships with a Hexagon v75 backend and a manually selectable CPU engine. It requires Android 14 or later. Treat the app as an experimental build until it has been tested on your particular phone and firmware.
 
-**[Download Foldlight 1.0 for Android](https://github.com/w7llywonka/gif-converter/releases/download/v1.0.0/Foldlight.apk)** · [Release notes and checksums](https://github.com/w7llywonka/gif-converter/releases/tag/v1.0.0)
+**[Download Foldlight 1.0 for Android](https://raw.githubusercontent.com/w7llywonka/gif-converter/aa7235341655340a17a767ce398b388695c589d9/downloads/Foldlight.apk)** · [Release notes](https://github.com/w7llywonka/gif-converter/releases/tag/v1.0.0)
 
 <img src="docs/models.png" width="295" alt="Foldlight model downloads and storage requirements">
 
